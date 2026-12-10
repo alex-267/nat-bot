@@ -16,6 +16,21 @@ const storage = require('../utils/santaStorage');
 const { drawSecretSanta } = require('../utils/draw');
 const { encrypt, decrypt } = require('../utils/crypto');
 
+const MONTHS = [
+  { label: 'Janvier', value: '0' },
+  { label: 'Février', value: '1' },
+  { label: 'Mars', value: '2' },
+  { label: 'Avril', value: '3' },
+  { label: 'Mai', value: '4' },
+  { label: 'Juin', value: '5' },
+  { label: 'Juillet', value: '6' },
+  { label: 'Août', value: '7' },
+  { label: 'Septembre', value: '8' },
+  { label: 'Octobre', value: '9' },
+  { label: 'Novembre', value: '10' },
+  { label: 'Décembre', value: '11' },
+];
+
 // Construit l'embed et les boutons du panneau de configuration
 function buildPanel(event) {
   const participantsList =
@@ -32,7 +47,8 @@ function buildPanel(event) {
     .setColor(0xd92b2b)
     .setTitle(`🎅 Configuration : ${event.name}`)
     .addFields(
-      { name: '📅 Date limite', value: event.deadline, inline: true },
+      { name: '📅 Date limite', value: event.deadline || 'Non précisée', inline: true },
+      { name: '💶 Budget', value: event.budget || 'Libre', inline: true },
       { name: '👥 Participants', value: `${event.participants.length}`, inline: true },
       { name: 'Liste des inscrits', value: participantsList },
       { name: 'Exclusions (Bans)', value: bansList }
@@ -58,8 +74,12 @@ function buildPanel(event) {
 
   const row2 = new ActionRowBuilder().addComponents(
     new ButtonBuilder()
+      .setCustomId(`ss:date_month:${event.id}`)
+      .setLabel('📅 Date limite')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
       .setCustomId(`ss:draw:${event.id}`)
-      .setLabel('🎲 Lancer le tirage et envoyer les MP')
+      .setLabel('🎲 Lancer le tirage')
       .setStyle(ButtonStyle.Success)
       .setDisabled(event.participants.length < 3),
     new ButtonBuilder()
@@ -76,18 +96,7 @@ module.exports = {
     .setName('secretsanta')
     .setDescription('Gérer un événement Secret Santa')
     .addSubcommand((sub) =>
-      sub
-        .setName('creer')
-        .setDescription('Créer et configurer un nouveau Secret Santa')
-        .addStringOption((opt) =>
-          opt.setName('nom').setDescription("Nom de l'événement").setRequired(true)
-        )
-        .addStringOption((opt) =>
-          opt
-            .setName('date_limite')
-            .setDescription('Date limite pour offrir le cadeau (ex: 24 décembre)')
-            .setRequired(false)
-        )
+      sub.setName('creer').setDescription('Ouvre le formulaire pour créer un Secret Santa')
     )
     .addSubcommand((sub) =>
       sub
@@ -104,27 +113,44 @@ module.exports = {
         .addStringOption((opt) =>
           opt.setName('nom').setDescription("Nom exact de l'événement").setRequired(true)
         )
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('list')
+        .setDescription('Afficher tous les événements Secret Santa du serveur')
     ),
 
   async execute(interaction) {
     const subcommand = interaction.options.getSubcommand();
 
-    // --- /secretsanta creer ---
+    // --- /secretsanta creer : ouvre directement le formulaire ---
     if (subcommand === 'creer') {
-      const name = interaction.options.getString('nom');
-      const deadline = interaction.options.getString('date_limite');
+      const modal = new ModalBuilder()
+        .setCustomId('ss:create_modal')
+        .setTitle('Nouveau Secret Santa');
 
-      const event = storage.createEvent({
-        name,
-        deadline,
-        creatorId: interaction.user.id,
-        guildId: interaction.guildId,
-      });
+      const nameInput = new TextInputBuilder()
+        .setCustomId('event_name')
+        .setLabel("Nom de l'événement")
+        .setPlaceholder('Ex: Noël entre potes 2026')
+        .setStyle(TextInputStyle.Short)
+        .setRequired(true)
+        .setMaxLength(60);
 
-      await interaction.reply({
-        ...buildPanel(event),
-        flags: MessageFlags.Ephemeral,
-      });
+      const budgetInput = new TextInputBuilder()
+        .setCustomId('event_budget')
+        .setLabel('Budget conseillé (optionnel)')
+        .setPlaceholder('Ex: 20 € max')
+        .setStyle(TextInputStyle.Short)
+        .setRequired(false)
+        .setMaxLength(30);
+
+      modal.addComponents(
+        new ActionRowBuilder().addComponents(nameInput),
+        new ActionRowBuilder().addComponents(budgetInput)
+      );
+
+      await interaction.showModal(modal);
       return;
     }
 
@@ -155,7 +181,7 @@ module.exports = {
 
       try {
         await interaction.user.send(
-          `🎅 **Rappel — ${targetEvent.name}**\nTu dois offrir un cadeau à **${receiver.nickname}** (<@${receiver.id}>).\n📅 **Date limite :** ${targetEvent.deadline}`
+          `🎅 **Rappel — ${targetEvent.name}**\nTu dois offrir un cadeau à **${receiver.nickname}** (<@${receiver.id}>).\n📅 **Date limite :** ${targetEvent.deadline}\n💶 **Budget :** ${targetEvent.budget || 'Libre'}`
         );
         await interaction.reply({
           content: 'Je viens de te renvoyer ton tirage en message privé !',
@@ -197,8 +223,41 @@ module.exports = {
   // Gestion des boutons, menus et modals
   async handleComponent(interaction) {
     const [, action, eventId, extra] = interaction.customId.split(':');
-    const event = storage.getEvent(eventId);
 
+    // Création de l'événement après validation du modal initial
+    if (action === 'create_modal') {
+      const name = interaction.fields.getTextInputValue('event_name').trim();
+      const budget = interaction.fields.getTextInputValue('event_budget').trim() || 'Libre';
+
+      const event = storage.createEvent({
+        name,
+        deadline: 'Non précisée',
+        creatorId: interaction.user.id,
+        guildId: interaction.guildId,
+      });
+      event.budget = budget;
+      storage.updateEvent(event);
+
+      return interaction.reply({
+        ...buildPanel(event),
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+
+    // Rouvrir le panneau d'un brouillon depuis /secretsanta list
+    if (action === 'resume') {
+      const targetEvent = storage.getEvent(interaction.values[0]);
+      if (!targetEvent) {
+        return interaction.update({
+          content: 'Ce brouillon n’existe plus.',
+          embeds: [],
+          components: [],
+        });
+      }
+      return interaction.update(buildPanel(targetEvent));
+    }
+
+    const event = storage.getEvent(eventId);
     if (!event) {
       return interaction.update({
         content: 'Cet événement n’existe plus.',
@@ -229,7 +288,88 @@ module.exports = {
       });
     }
 
-    // 1. Afficher le menu de sélection d'un membre
+    // --- SÉLECTEUR DE DATE (Mois -> Jour) ---
+    if (action === 'date_month') {
+      const row = new ActionRowBuilder().addComponents(
+        new StringSelectMenuBuilder()
+          .setCustomId(`ss:date_pick_day:${event.id}`)
+          .setPlaceholder('Choisis le mois...')
+          .addOptions(MONTHS)
+      );
+      const backRow = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`ss:back:${event.id}`)
+          .setLabel('Retour')
+          .setStyle(ButtonStyle.Secondary)
+      );
+
+      return interaction.update({
+        content: '**Étape 1/2 :** Sélectionne le mois de la date limite :',
+        embeds: [],
+        components: [row, backRow],
+      });
+    }
+
+    if (action === 'date_pick_day') {
+      const monthIndex = Number.parseInt(interaction.values[0], 10);
+      const monthName = MONTHS[monthIndex].label;
+
+      // Calcul automatique de l'année (si le mois est déjà passé, on prend l'année suivante)
+      const now = new Date();
+      let year = now.getFullYear();
+      if (monthIndex < now.getMonth()) {
+        year += 1;
+      }
+
+      const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+
+      const firstHalf = [];
+      for (let d = 1; d <= 15; d++) {
+        firstHalf.push({ label: `${d} ${monthName} ${year}`, value: `${year}-${monthIndex}-${d}` });
+      }
+
+      const secondHalf = [];
+      for (let d = 16; d <= daysInMonth; d++) {
+        secondHalf.push({ label: `${d} ${monthName} ${year}`, value: `${year}-${monthIndex}-${d}` });
+      }
+
+      const row1 = new ActionRowBuilder().addComponents(
+        new StringSelectMenuBuilder()
+          .setCustomId(`ss:date_save:${event.id}:1`)
+          .setPlaceholder(`Jours 1 à 15 (${monthName})`)
+          .addOptions(firstHalf)
+      );
+      const row2 = new ActionRowBuilder().addComponents(
+        new StringSelectMenuBuilder()
+          .setCustomId(`ss:date_save:${event.id}:2`)
+          .setPlaceholder(`Jours 16 à ${daysInMonth} (${monthName})`)
+          .addOptions(secondHalf)
+      );
+      const backRow = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`ss:back:${event.id}`)
+          .setLabel('Retour')
+          .setStyle(ButtonStyle.Secondary)
+      );
+
+      return interaction.update({
+        content: `**Étape 2/2 :** Sélectionne le jour en **${monthName} ${year}** :`,
+        embeds: [],
+        components: [row1, row2, backRow],
+      });
+    }
+
+    if (action === 'date_save') {
+      const [year, monthIndex, day] = interaction.values[0].split('-').map(Number);
+      // Génère un timestamp Unix à midi (heure locale) pour affichage dynamique Discord
+      const timestamp = Math.floor(new Date(year, monthIndex, day, 12, 0, 0).getTime() / 1000);
+      event.deadline = `<t:${timestamp}:D>`;
+      storage.updateEvent(event);
+
+      return interaction.update(buildPanel(event));
+    }
+
+    // --- AJOUT PARTICIPANT + SURNOM ---
     if (action === 'add_user') {
       const row = new ActionRowBuilder().addComponents(
         new UserSelectMenuBuilder()
@@ -250,7 +390,6 @@ module.exports = {
       });
     }
 
-    // 2. Ouvrir le modal pour saisir son surnom
     if (action === 'sel_user') {
       const targetUserId = interaction.values[0];
       const member = await interaction.guild.members.fetch(targetUserId).catch(() => null);
@@ -274,7 +413,6 @@ module.exports = {
       return interaction.showModal(modal);
     }
 
-    // 3. Enregistrer le participant + surnom après validation du modal
     if (action === 'mod_nick') {
       const targetUserId = extra;
       const nickname = interaction.fields.getTextInputValue('nickname').trim();
@@ -290,7 +428,7 @@ module.exports = {
       return interaction.update(buildPanel(event));
     }
 
-    // 4. Retirer un participant
+    // --- RETIRER PARTICIPANT ---
     if (action === 'rem_user') {
       const options = event.participants.map((p) => ({
         label: p.nickname,
@@ -326,7 +464,7 @@ module.exports = {
       return interaction.update(buildPanel(event));
     }
 
-    // 5. Étape 1 du Ban : choisir qui a la restriction
+    // --- AJOUTER UN BAN ---
     if (action === 'add_ban') {
       const options = event.participants.map((p) => ({
         label: p.nickname,
@@ -353,7 +491,6 @@ module.exports = {
       });
     }
 
-    // 6. Étape 2 du Ban : choisir qui il ne doit pas tirer
     if (action === 'ban_from') {
       const fromId = interaction.values[0];
       const options = event.participants
@@ -395,7 +532,7 @@ module.exports = {
       return interaction.update(buildPanel(event));
     }
 
-    // 7. Lancer le tirage, chiffrer et envoyer les MP
+    // --- LANCER LE TIRAGE ---
     if (action === 'draw') {
       const assignments = drawSecretSanta(event.participants, event.bans);
 
@@ -407,7 +544,6 @@ module.exports = {
         });
       }
 
-      // Chiffrement immédiat avant sauvegarde
       event.encryptedDraw = encrypt(JSON.stringify(assignments));
       event.status = 'drawn';
       storage.updateEvent(event);
@@ -427,7 +563,7 @@ module.exports = {
         try {
           const discordUser = await interaction.client.users.fetch(giver.id);
           await discordUser.send(
-            `🎅 **Secret Santa — ${event.name}**\nSalut **${giver.nickname}** ! Tu as tiré au sort : **${receiver.nickname}** (<@${receiver.id}>).\n📅 **Date limite :** ${event.deadline}\n\n*Garde ce secret jusqu'au jour J !*`
+            `🎅 **Secret Santa — ${event.name}**\nSalut **${giver.nickname}** ! Tu as tiré au sort : **${receiver.nickname}** (<@${receiver.id}>).\n📅 **Date limite :** ${event.deadline}\n💶 **Budget :** ${event.budget || 'Libre'}\n\n*Garde ce secret jusqu'au jour J !*`
           );
         } catch {
           failedUsers.push(`<@${giver.id}> (${giver.nickname})`);
@@ -440,6 +576,76 @@ module.exports = {
       }
 
       await interaction.editReply({ content: summary });
+    }
+
+    // --- /secretsanta list ---
+    if (subcommand === 'list') {
+      if (!interaction.guildId) {
+        await interaction.reply({
+          content: 'Cette commande doit être utilisée dans un serveur Discord.',
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
+      const guildEvents = storage.getGuildEvents(interaction.guildId) || [];
+
+      if (guildEvents.length === 0) {
+        await interaction.reply({
+          content: '📭 Aucun événement Secret Santa n’est enregistré sur ce serveur pour le moment.',
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
+      const embed = new EmbedBuilder()
+        .setColor(0xd92b2b)
+        .setTitle(`🎄 Événements Secret Santa (${guildEvents.length})`)
+        .setFooter({ text: 'Les tirages restent chiffrés et confidentiels' });
+
+      for (const ev of guildEvents) {
+        const statusLabel =
+          ev.status === 'drawn' ? '✅ Tirage effectué' : '🛠️ En configuration (brouillon)';
+
+        embed.addFields({
+          name: `${ev.name} — ${statusLabel}`,
+          value: [
+            `• **Organisateur :** <@${ev.creatorId}>`,
+            `• **Participants :** ${ev.participants.length} inscrit(s)`,
+            `• **Date limite :** ${ev.deadline || 'Non précisée'}`,
+            `• **Budget :** ${ev.budget || 'Libre'}`,
+          ].join('\n'),
+        });
+      }
+
+      const components = [];
+
+      // Permet de reprendre un brouillon si l'utilisateur en a créé
+      const myDrafts = guildEvents.filter(
+        (ev) => ev.status === 'draft' && ev.creatorId === interaction.user.id
+      );
+
+      if (myDrafts.length > 0) {
+        const row = new ActionRowBuilder().addComponents(
+          new StringSelectMenuBuilder()
+            .setCustomId('ss:resume')
+            .setPlaceholder('Reprendre la configuration d’un brouillon...')
+            .addOptions(
+              myDrafts.slice(0, 25).map((ev) => ({
+                label: ev.name,
+                description: `${ev.participants.length} participant(s)`,
+                value: ev.id,
+              }))
+            )
+        );
+        components.push(row);
+      }
+
+      await interaction.reply({
+        embeds: [embed],
+        components,
+        flags: MessageFlags.Ephemeral,
+      });
     }
   },
 };

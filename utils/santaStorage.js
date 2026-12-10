@@ -7,9 +7,23 @@ const filePath = path.join(dataDir, 'secretsanta.json');
 function readStore() {
   if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir);
   if (!fs.existsSync(filePath)) {
-    fs.writeFileSync(filePath, JSON.stringify({ events: {} }, null, 2));
+    const initial = { events: {} };
+    fs.writeFileSync(filePath, JSON.stringify(initial, null, 2));
+    return initial;
   }
-  return JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+
+  const content = fs.readFileSync(filePath, 'utf-8').trim();
+  if (!content) {
+    const initial = { events: {} };
+    fs.writeFileSync(filePath, JSON.stringify(initial, null, 2));
+    return initial;
+  }
+
+  const parsed = JSON.parse(content);
+  if (!parsed.events || typeof parsed.events !== 'object') {
+    parsed.events = {};
+  }
+  return parsed;
 }
 
 function writeStore(store) {
@@ -41,7 +55,7 @@ function getEvent(id) {
 
 function getGuildEvents(guildId) {
   const store = readStore();
-  return Object.values(store.events).filter((e) => e.guildId === guildId);
+  return Object.values(store.events || {}).filter((e) => e.guildId === guildId);
 }
 
 function updateEvent(event) {
